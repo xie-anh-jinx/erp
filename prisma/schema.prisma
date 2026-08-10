@@ -1,0 +1,396 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// MASTER DATA
+// ============================================================
+
+model Company {
+  id        String   @id @default(cuid())
+  name      String
+  taxId     String?  // NPWP
+  address   String?
+  phone     String?
+  email     String?
+  logo      String?
+  currency  String   @default("IDR")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Chart of Accounts — hierarki & extended
+model Account {
+  id             String  @id @default(cuid())
+  code           String  @unique
+  name           String
+  description    String?
+  // Types: ASSET, LIABILITY, EQUITY, REVENUE, EXPENSE, COGS
+  type           String
+  // SubTypes: current_asset, fixed_asset, current_liability, long_term_liability,
+  //           paid_in_capital, retained_earnings, operating_revenue, other_revenue,
+  //           cogs, operating_expense, other_expense
+  subType        String?
+  // Which side increases this account: DEBIT or CREDIT
+  normalBalance  String  @default("DEBIT")
+  // For Cash Flow Statement categorization
+  cashFlowType   String? // OPERATING, INVESTING, FINANCING
+  // Hierarchy
+  isParent       Boolean @default(false)
+  parentId       String?
+  parent         Account?  @relation("AccountHierarchy", fields: [parentId], references: [id])
+  children       Account[] @relation("AccountHierarchy")
+  // Flags
+  isActive       Boolean @default(true)
+  isSystemAccount Boolean @default(false) // cannot be deleted
+  // Opening balance
+  openingBalance Float   @default(0.0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  journalLines JournalLine[]
+  taxRates     TaxRate[]     @relation("TaxAccount")
+}
+
+model Customer {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  taxId       String?  // NPWP
+  email       String?
+  phone       String?
+  address     String?
+  creditLimit Float    @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  transactions Transaction[]
+}
+
+model Vendor {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  taxId       String?  // NPWP
+  email       String?
+  phone       String?
+  address     String?
+  type        String   @default("VENDOR") // VENDOR, SUPPLIER
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  transactions Transaction[]
+}
+
+model Employee {
+  id         String   @id @default(cuid())
+  code       String   @unique
+  name       String
+  taxId      String?  // NPWP
+  position   String?
+  department String?
+  salary     Float    @default(0)
+  taxStatus  String   @default("TK0") // TK0, TK1, K0, K1, K2, K3
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model BankAccount {
+  id            String   @id @default(cuid())
+  accountNumber String   @unique
+  accountName   String
+  bankName      String   // BCA, Mandiri, BRI, BNI, dll
+  currency      String   @default("IDR")
+  currentBalance Float   @default(0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Link to GL account
+  glAccountId   String?
+
+  reconciliations ReconciliationImport[]
+}
+
+model Department {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  transactions Transaction[]
+}
+
+model Project {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  clientId  String?
+  budget    Float    @default(0)
+  startDate DateTime?
+  endDate   DateTime?
+  status    String   @default("ACTIVE") // ACTIVE, COMPLETED, CANCELLED
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  transactions Transaction[]
+}
+
+// Tax master — PPN, PPh 21, 23, 4(2), Badan
+model TaxRate {
+  id          String   @id @default(cuid())
+  name        String   // "PPN 11%", "PPh 21", "PPh 23", "PPh 4(2)", "PPh Badan"
+  code        String   @unique // "PPN_OUT", "PPH21", "PPH23", "PPH4_2", "PPH_BADAN"
+  rate        Float    // 0.11, 0.05, 0.02, dll
+  // PPN_INPUT, PPN_OUTPUT, PPH21, PPH23, PPH4_2, PPH_BADAN
+  taxType     String
+  // Link to tax payable/receivable GL account
+  accountId   String?
+  account     Account? @relation("TaxAccount", fields: [accountId], references: [id])
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  taxEntries  TaxEntry[]
+}
+
+// ============================================================
+// TRANSACTION & JOURNAL
+// ============================================================
+
+// Transaction header — user-facing input
+model Transaction {
+  id          String   @id @default(cuid())
+  date        DateTime
+  // SALE, PURCHASE, EXPENSE, TRANSFER_IN, TRANSFER_OUT,
+  // SALARY, DEPRECIATION, ADJUSTMENT, OTHER
+  type        String
+  // Sub-category: service_revenue, goods_sale, laptop_purchase, electricity, etc.
+  category    String?
+  reference   String?  // Invoice number, receipt number
+  description String
+  totalAmount Float    @default(0)
+  // DRAFT, SUBMITTED, APPROVED, POSTED, REJECTED
+  status      String   @default("POSTED")
+  notes       String?
+
+  // Relations to master data (optional)
+  customerId   String?
+  customer     Customer?   @relation(fields: [customerId], references: [id])
+  vendorId     String?
+  vendor       Vendor?     @relation(fields: [vendorId], references: [id])
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id])
+  projectId    String?
+  project      Project?    @relation(fields: [projectId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  journalEntries JournalEntry[]
+  attachments    Attachment[]
+  auditLogs      AuditLog[]
+  taxEntries     TaxEntry[]
+  scaleTicket    ScaleTicket?
+  partnerPayment PartnerPayment?
+}
+
+// Journal Entry (Double-Entry) — the heart of the accounting engine
+// This is IMMUTABLE once posted — represents one "voucher"
+model JournalEntry {
+  id            String   @id @default(cuid())
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  date          DateTime
+  reference     String?
+  description   String
+  // POSTED or REVERSED
+  status        String   @default("POSTED")
+  // If this entry was reversed, points to the reversal entry
+  reversedById  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  lines JournalLine[]
+}
+
+// Individual debit/credit lines — immutable
+model JournalLine {
+  id             String       @id @default(cuid())
+  journalEntryId String
+  journalEntry   JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  accountId      String
+  account        Account      @relation(fields: [accountId], references: [id])
+  debit          Float        @default(0.0)
+  credit         Float        @default(0.0)
+  description    String?
+
+  createdAt DateTime @default(now())
+}
+
+// Tax tracking per transaction
+model TaxEntry {
+  id            String      @id @default(cuid())
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  taxRateId     String
+  taxRate       TaxRate     @relation(fields: [taxRateId], references: [id])
+  taxableAmount Float       // Amount subject to tax
+  taxAmount     Float       // Computed tax amount
+  // PPN_INPUT, PPN_OUTPUT, PPH21, PPH23, etc
+  taxType       String
+  period        String      // "2024-01" (year-month)
+  createdAt     DateTime    @default(now())
+}
+
+// ============================================================
+// SUPPORTING MODELS
+// ============================================================
+
+// Document attachments per transaction
+model Attachment {
+  id            String      @id @default(cuid())
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  fileName      String
+  filePath      String
+  fileType      String      // invoice, receipt, photo, pdf, transfer_proof
+  mimeType      String?
+  sizeBytes     Int?
+  uploadedBy    String?
+  createdAt     DateTime    @default(now())
+}
+
+// Audit log — immutable, records every change
+model AuditLog {
+  id            String      @id @default(cuid())
+  transactionId String?
+  transaction   Transaction? @relation(fields: [transactionId], references: [id])
+  entityType    String      // "Transaction", "Account", etc
+  entityId      String
+  action        String      // CREATE, UPDATE, DELETE, APPROVE, REJECT, REVERSE
+  userId        String?
+  userName      String?
+  ipAddress     String?
+  beforeData    String?     // JSON snapshot before change
+  afterData     String?     // JSON snapshot after change
+  createdAt     DateTime    @default(now())
+}
+
+// Bank reconciliation import
+model ReconciliationImport {
+  id            String      @id @default(cuid())
+  bankAccountId String
+  bankAccount   BankAccount @relation(fields: [bankAccountId], references: [id])
+  importDate    DateTime
+  period        String      // "2024-01"
+  fileName      String
+  totalRows     Int         @default(0)
+  matchedRows   Int         @default(0)
+  unmatchedRows Int         @default(0)
+  status        String      @default("PENDING") // PENDING, PROCESSING, DONE
+  createdAt     DateTime    @default(now())
+
+  items ReconciliationItem[]
+}
+
+model ReconciliationItem {
+  id             String               @id @default(cuid())
+  importId       String
+  import         ReconciliationImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  date           DateTime
+  description    String
+  amount         Float
+  type           String               // CREDIT, DEBIT (from bank's perspective)
+  isMatched      Boolean              @default(false)
+  matchedTxId    String?              // Matched transaction ID
+  createdAt      DateTime             @default(now())
+}
+
+// ============================================================
+// PALM MANAGEMENT SYSTEM (OPERATIONAL LAYER)
+// ============================================================
+
+model Partner {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  type        String   @default("KEMITRAAN") // KEMITRAAN, KELOMPOK_TANI, PRIBADI
+  areaHa      Float    @default(0)
+  phone       String?
+  address     String?
+  joinDate    DateTime @default(now())
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  scaleTickets   ScaleTicket[]
+  partnerPayments PartnerPayment[]
+}
+
+model TbsPrice {
+  id        String   @id @default(cuid())
+  date      DateTime
+  grade     String   // GRADE_A, GRADE_B, GRADE_C
+  price     Float
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([date, grade])
+}
+
+model ScaleTicket {
+  id            String   @id @default(cuid())
+  ticketNumber  String   @unique
+  partnerId     String
+  partner       Partner  @relation(fields: [partnerId], references: [id])
+  date          DateTime
+  vehicleNumber String?
+  driverName    String?
+  grossWeight   Float    // Berat kotor
+  tareWeight    Float    // Berat kosong kendaraan
+  netWeight     Float    // Berat bersih (gross - tare)
+  grade         String   // GRADE_A, GRADE_B, dll
+  pricePerKg    Float    // Harga kesepakatan hari itu
+  totalAmount   Float    // netWeight * pricePerKg
+  
+  // Status pembayaran
+  status        String   @default("UNPAID") // UNPAID, PARTIAL, PAID
+  
+  // Link ke jurnal otomatis (FIMS Engine)
+  transactionId String?  @unique
+  transaction   Transaction? @relation(fields: [transactionId], references: [id])
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model PartnerPayment {
+  id            String   @id @default(cuid())
+  paymentNumber String   @unique
+  partnerId     String
+  partner       Partner  @relation(fields: [partnerId], references: [id])
+  date          DateTime
+  amount        Float
+  notes         String?
+
+  // Link ke jurnal otomatis (FIMS Engine)
+  transactionId String?  @unique
+  transaction   Transaction? @relation(fields: [transactionId], references: [id])
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
