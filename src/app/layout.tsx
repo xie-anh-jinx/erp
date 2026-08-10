@@ -3,6 +3,9 @@ import './globals.css';
 import './dashboard.scss';
 import Link from 'next/link';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 export const metadata: Metadata = {
   title: 'FIMS — Financial Information Management System',
   description: 'Sistem Manajemen Keuangan Terpadu',
